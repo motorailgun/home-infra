@@ -1,0 +1,20 @@
+services:
+  maddy:
+    image: foxcpp/maddy:0.9.8
+    restart: unless-stopped
+    entrypoint: ["/bin/maddy", "-config", "/etc/maddy/maddy.conf"]
+    command: ["run"]
+    env_file: maddy.env
+    volumes:
+      - maddy-data:/data
+      - ./maddy.conf:/etc/maddy/maddy.conf:ro
+    networks:
+      - mail
+
+volumes:
+  maddy-data:
+    name: maddy-data
+
+networks:
+  mail:
+    external: true

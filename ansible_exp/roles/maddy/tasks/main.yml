@@ -1,0 +1,176 @@
+---
+- name: Install docker packages
+  ansible.builtin.apt:
+    name:
+      - ca-certificates
+      - curl
+      - gnupg
+      - python3-debian
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+
+- name: Add docker repo
+  ansible.builtin.deb822_repository:
+    name: docker
+    types: [deb]
+    uris: "https://download.docker.com/linux/{{ ansible_distribution | lower }}"
+    suites: ["{{ ansible_distribution_release }}"]
+    components: [stable]
+    architectures: ["{{ docker_arch }}"]
+    signed_by: "https://download.docker.com/linux/{{ ansible_distribution | lower }}/gpg"
+    state: present
+    enabled: true
+    mode: "0644"
+
+- name: Install docker
+  ansible.builtin.apt:
+    name:
+      - docker-ce
+      - docker-ce-cli
+      - containerd.io
+      - docker-buildx-plugin
+      - docker-compose-plugin
+    state: present
+    update_cache: true
+
+- name: Enable dockerd
+  ansible.builtin.systemd_service:
+    name: docker
+    enabled: true
+    state: started
+
+- name: Create compose dir
+  ansible.builtin.file:
+    path: "{{ maddy_compose_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0750"
+
+- name: Place compose files
+  ansible.builtin.copy:
+    src: "files/{{ item }}"
+    dest: "{{ maddy_compose_dir }}/{{ item }}"
+    owner: root
+    group: root
+    mode: "0640"
+  loop:
+    - compose.yaml
+    - maddy.conf
+  notify: Restart maddy
+
+- name: Place maddy env
+  ansible.builtin.template:
+    src: maddy.env.j2
+    dest: "{{ maddy_compose_dir }}/maddy.env"
+    owner: root
+    group: root
+    mode: "0640"
+  notify: Restart maddy
+
+- name: Create mail network
+  ansible.builtin.command: "docker network create {{ maddy_network }}"
+  register: maddy_network_create
+  changed_when: maddy_network_create.rc == 0
+  failed_when:
+    - maddy_network_create.rc != 0
+    - "'already exists' not in maddy_network_create.stderr"
+
+- name: Generate SMTP password
+  ansible.builtin.copy:
+    content: "{{ lookup('ansible.builtin.password', '/dev/null', length=32, chars=['ascii_letters', 'digits']) }}"
+    dest: "{{ maddy_smtp_password_file }}"
+    owner: "{{ maddy_smtp_password_owner }}"
+    group: "{{ maddy_smtp_password_owner }}"
+    mode: "0400"
+    force: false
+  no_log: true
+
+- name: Place systemd unit
+  ansible.builtin.copy:
+    src: "files/{{ maddy_unit_name }}"
+    dest: "/etc/systemd/system/{{ maddy_unit_name }}"
+    owner: root
+    group: root
+    mode: "0644"
+  notify:
+    - Reload systemd
+    - Restart maddy
+
+- name: Flush handlers
+  ansible.builtin.meta: flush_handlers
+
+- name: Enable and start systemd unit
+  ansible.builtin.systemd_service:
+    name: "{{ maddy_unit_name }}"
+    enabled: true
+    state: started
+
+- name: List SMTP accounts
+  ansible.builtin.command:
+    cmd: docker compose exec -T maddy /bin/maddy -config /etc/maddy/maddy.conf creds list
+    chdir: "{{ maddy_compose_dir }}"
+  register: maddy_creds
+  changed_when: false
+
+- name: Check SMTP login
+  ansible.builtin.script:
+    cmd: >-
+      check-smtp-login.py {{ maddy_compose_dir }} {{ maddy_network }}
+      {{ maddy_smtp_user }} {{ maddy_smtp_password_file }}
+    executable: python3
+  register: maddy_login
+  changed_when: false
+  failed_when: false
+  # Exit 2 means maddy is not accepting connections yet.
+  until: maddy_login.rc | default(0) != 2
+  retries: 15
+  delay: 2
+  when: maddy_smtp_user in maddy_creds.stdout_lines
+
+- name: Read SMTP password
+  ansible.builtin.slurp:
+    src: "{{ maddy_smtp_password_file }}"
+  register: maddy_password
+  no_log: true
+  when: maddy_login is skipped or maddy_login.rc != 0
+
+- name: Set SMTP account password
+  ansible.builtin.command:
+    cmd: >-
+      docker compose exec -T maddy /bin/maddy -config /etc/maddy/maddy.conf
+      creds {{ 'create' if maddy_smtp_user not in maddy_creds.stdout_lines else 'password' }}
+      {{ maddy_smtp_user }}
+    chdir: "{{ maddy_compose_dir }}"
+    stdin: "{{ maddy_password.content | b64decode }}"
+  no_log: true
+  when: maddy_password is not skipped
+
+- name: Verify SMTP login
+  ansible.builtin.script:
+    cmd: >-
+      check-smtp-login.py {{ maddy_compose_dir }} {{ maddy_network }}
+      {{ maddy_smtp_user }} {{ maddy_smtp_password_file }}
+    executable: python3
+  register: maddy_login_verify
+  changed_when: false
+  until: maddy_login_verify.rc | default(0) != 2
+  retries: 15
+  delay: 2
+  when: maddy_password is not skipped
+
+- name: Read DKIM DNS record
+  ansible.builtin.command:
+    cmd: "docker compose exec -T maddy cat /data/dkim_keys/{{ mail_domain }}_default.dns"
+    chdir: "{{ maddy_compose_dir }}"
+  register: maddy_dkim
+  changed_when: false
+
+- name: Show DNS records to publish
+  ansible.builtin.debug:
+    msg:
+      - "TXT default._domainkey.{{ mail_domain }} {{ maddy_dkim.stdout }}"
+      - "TXT {{ mail_domain }} v=spf1 ip4:<public IPv4> -all"
+      - "TXT _dmarc.{{ mail_domain }} v=DMARC1; p=quarantine"
+      - "PTR of the public IPv4 should be {{ maddy_hostname }}, and {{ maddy_hostname }} should resolve to it"

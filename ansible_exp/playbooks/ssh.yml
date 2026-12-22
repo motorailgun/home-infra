@@ -1,0 +1,5 @@
+- name: harden sshd
+  hosts: all
+  become: true
+  roles:
+    - ssh

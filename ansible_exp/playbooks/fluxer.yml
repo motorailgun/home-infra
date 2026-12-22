@@ -1,0 +1,26 @@
+- name: configure fluxer
+  hosts: fluxer
+  become: true
+  gather_facts: true
+  vars_files:
+    - ../vault/fluxer.yml
+  vars:
+    fluxer_domain: "{{ vault_fluxer_domain }}"
+    mail_domain: "mail.{{ fluxer_domain }}"
+    # Host addresses fluxer's ports are published on; nothing else is exposed.
+    fluxer_public_ipv4: "{{ vault_fluxer_public_ipv4 }}"
+    fluxer_public_ipv6: "{{ vault_fluxer_public_ipv6 }}"
+
+    docker_arch: >-
+      {{ {'x86_64': 'amd64', 'aarch64': 'arm64', 'armv7l': 'armhf'}
+         .get(ansible_architecture, ansible_architecture) }}
+  pre_tasks:
+    - name: Check that the domain is not a placeholder
+      ansible.builtin.assert:
+        that: fluxer_domain is not search('(^|[.])example[.](com|net|org)$')
+        fail_msg: fluxer refuses to start with an example domain; set vault_fluxer_domain
+  roles:
+    - cloud_init
+    - ssh
+    - maddy
+    - fluxer

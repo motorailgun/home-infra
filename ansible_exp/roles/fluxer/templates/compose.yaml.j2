@@ -1,0 +1,32 @@
+# {{ ansible_managed }}
+# To upgrade, change only the image tag below; see https://docs.fluxer.com/operator/upgrades/
+services:
+  fluxer:
+    image: ghcr.io/fluxerapp/fluxer:2026.1220.165918
+    restart: unless-stopped
+    stop_grace_period: 130s
+    env_file: fluxer.env
+    environment:
+      FLUXER_INSTALL_METHOD: compose
+    ports:
+{% for ip in [fluxer_public_ipv4, '[' ~ fluxer_public_ipv6 ~ ']'] %}
+{% for port in fluxer_ports %}
+      - "{{ ip }}:{{ port.port }}:{{ port.port }}/{{ port.proto }}"
+{% endfor %}
+{% endfor %}
+    networks:
+      - default
+      - {{ fluxer_mail_network }}
+    volumes:
+      - fluxer-data:/var/lib/fluxer
+      - {{ fluxer_smtp_password_file }}:/run/secrets/smtp-password:ro
+
+networks:
+  default:
+    enable_ipv6: true
+  {{ fluxer_mail_network }}:
+    external: true
+
+volumes:
+  fluxer-data:
+    name: fluxer-data

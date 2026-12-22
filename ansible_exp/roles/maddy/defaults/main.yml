@@ -1,0 +1,17 @@
+---
+# mail_domain (the sending domain) must be set by the playbook.
+# EHLO name for direct MX delivery; should match the PTR of the public IP.
+maddy_hostname: "{{ mail_domain }}"
+
+maddy_compose_dir: /opt/maddy
+maddy_unit_name: maddy.service
+# Docker network shared with clients (e.g. fluxer); maddy is reachable as
+# "maddy:587" on it. Created outside compose so either side can restart alone.
+maddy_network: mail
+
+# Account clients log in with; also the only address they may send as.
+maddy_smtp_user: "noreply@{{ mail_domain }}"
+# Password for maddy_smtp_user, generated on the host on first run. Owned by
+# the UID that reads it inside the client container (fluxer runs as 65532).
+maddy_smtp_password_file: "{{ maddy_compose_dir }}/smtp-password"
+maddy_smtp_password_owner: 65532
